@@ -50,6 +50,15 @@ async function recordDownload(db, key, project, clientHash, country) {
            unique_users = unique_users + excluded.unique_users`
       )
       .bind(project, key, isNewFileClient),
+
+    db
+      .prepare(
+        `INSERT INTO daily_stats (project, day, count)
+        VALUES (?, date('now'), 1)
+        ON CONFLICT (project, day) DO UPDATE SET
+          count = count + 1`
+      )
+      .bind(project)
   ];
 
   if (isNewProjectClient) {
@@ -159,6 +168,20 @@ export default {
       }));
 
       return jsonResponse(cleaned);
+    }
+
+    if (pathname === "/daily") {
+      return withEdgeCache(request, ctx, async () => {
+        const { results } = await env.DB.prepare(
+          "SELECT day, count FROM daily_stats WHERE project = ? ORDER BY day ASC"
+        )
+          .bind(project)
+        .all();
+
+        return jsonResponse(results, {
+          "Cache-Control": `public, max-age=${EDGE_CACHE_TTL_SECONDS}`,
+        });
+      })
     }
 
     // Route: Shields.io endpoint badge (reads rollup tables + 30-min edge cache)
