@@ -2,6 +2,12 @@ import { jsonResponse, hashClientIp } from "./utils.js";
 
 const EDGE_CACHE_TTL_SECONDS = 1800;
 
+function formatCompact(n) {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  return String(n);
+}
+
 // Maintain small rollup tables (~175 rows) alongside the append-only downloads
 // log. Full-table COUNT/COUNT(DISTINCT) scans on /stats blew past D1's 5M
 // daily free row-read quota when polled every 60s.
@@ -153,6 +159,43 @@ export default {
       }));
 
       return jsonResponse(cleaned);
+    }
+
+    // Route: Shields.io endpoint badge (reads rollup tables + 30-min edge cache)
+    if (pathname === "/badge") {
+      return withEdgeCache(request, ctx, async () => {
+        const metric = url.searchParams.get("metric") === "users" ? "users" : "downloads";
+        let total = 0;
+        let label = "dataset downloads";
+
+        if (metric === "users") {
+          const row = await env.DB.prepare(
+            "SELECT unique_users AS total FROM project_stats WHERE project = ?"
+          )
+            .bind(project)
+            .first();
+          total = Number(row?.total || 0);
+          label = "unique users";
+        } else {
+          const row = await env.DB.prepare(
+            "SELECT COALESCE(SUM(count), 0) AS total FROM file_stats WHERE project = ?"
+          )
+            .bind(project)
+            .first();
+          total = Number(row?.total || 0);
+        }
+
+        return jsonResponse(
+          {
+            schemaVersion: 1,
+            label,
+            message: formatCompact(total),
+            color: "blue",
+            cacheSeconds: EDGE_CACHE_TTL_SECONDS,
+          },
+          { "Cache-Control": `public, max-age=${EDGE_CACHE_TTL_SECONDS}` }
+        );
+      });
     }
 
     // Route: stats (reads from rollup table + 30-min edge cache)
